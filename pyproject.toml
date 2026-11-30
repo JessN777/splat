@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "labsplat"
+version = "0.1.0"
+description = "RGB-D walkthroughs -> metric COLMAP maps -> Gaussian splats in one shared frame"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy",
+  "scipy",
+  "opencv-python",
+  "pyyaml",
+]
+
+[project.optional-dependencies]
+# Training / rendering stack. Install torch 2.1.2+cu118 first (see README).
+splat = ["nerfstudio==1.1.5", "gsplat==1.4.0", "plyfile", "open3d"]
+test = ["pytest"]
+
+[project.scripts]
+labsplat = "labsplat.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["labsplat*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

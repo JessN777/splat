@@ -1,0 +1,87 @@
+# labsplat configuration. Every key is optional; defaults are the values validated on the lab data.
+# Unknown keys are an error. Override on the command line with --set section.key=value.
+
+workspace: /data/labsplat            # runs/, recordings/ (extracted zips), registry/, locks/
+base_recording: /data/inbox/walkthrough_20260310_141500.zip   # folder or .zip
+base_run: latest                     # which runs/base_* downstream stages use
+base_train_run: latest               # which runs/train_base_* defines the SPLAT FRAME
+
+colmap:
+  bin: colmap                        # COLMAP 3.8: features, matching, point_triangulator, mapper
+  global_bin: /opt/colmap-4.2/bin/colmap   # COLMAP >= 4.2: `global_mapper` (GLOMAP)
+  vocab_tree: /data/models/vocab_tree_32K.bin
+  use_gpu: auto                      # auto = GPU SIFT/matching if the build says "with CUDA"
+  num_threads: -1
+  extra_env: {}
+
+sfm:                                 # stage 1 (base)
+  max_num_features: 8192
+  camera_model: PINHOLE              # intrinsics fixed to intrinsics.json
+  seq_overlap: 25
+  quadratic_overlap: true
+  loop_detection: true
+
+clean:
+  window: 15                         # +- neighbours by image name
+  max_dev_m: 0.5                     # metres from the neighbours' median centre
+  min_track: 2
+
+depth:
+  min_m: 0.15
+  max_m: 10.0
+  max_offset: 6                      # test depth frame i+k, k = 0..6 (lowest relative MAD wins)
+  units: auto                        # auto = intrinsics.json depth_units; or metres per unit, e.g. "0.001"
+  max_obs_per_image: 0               # 0 = all keypoints
+  offset_search_every: 5             # offset search on every 5th image; final scale uses all
+
+clips:                               # stage 3
+  kf_every: 12
+  seq_overlap: 20
+  quadratic_overlap: true
+  vocab_num_images: 40
+  sim3_rounds: 5
+  sim3_drop_k: 3.0                   # drop kf with residual > max(3 x median, 5 cm)
+  sim3_drop_floor_m: 0.05
+  gate_tol: 0.03                     # depth check must read 1.00 +- 0.03
+  triangulator_pose_tol_m: 1.0e-6
+  intrinsics_tol_rel: 0.005
+
+place:                               # stage 4 (depth_place)
+  min_pair_inliers: 20
+  depth_min_m: 0.15
+  depth_max_m: 6.0
+  pnp_px: 3.0
+  pnp_iters: 500
+  pnp_min_inliers: 15
+  same_clip_max_gap: 6
+  cross_clip_min_inliers: 30
+  sigma_rot_deg: 1.0
+  sigma_trans_m: 0.02
+  cauchy_scale: 1.0
+  max_nfev: 200
+  accept_median_m: 0.05
+  accept_within_m: 0.05
+  accept_frac: 0.5
+  accept_min_anchored: 5
+  seed: {every: 3, stride: 8, voxel_m: 0.01}
+
+train:
+  ns_train: ns-train
+  ns_export: ns-export
+  iterations: 30000
+  cache_images_type: uint8
+  vis: tensorboard
+  min_gpu_free_gb: 9.0
+  min_ram_gb: 20.0
+  poll_s: 60.0
+  extra_args: []
+
+qc:
+  contact_frames: 8
+  contact_width: 640
+  psnr_every: 1
+  side_job_oom_score: 1000
+
+upload:
+  rclone: rclone
+  remote: "gdrive:labsplat_delivery"
