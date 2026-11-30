@@ -172,6 +172,14 @@ def invert(R, t):
 # measurements
 # ---------------------------------------------------------------------------
 
+def pick_offset_by_inliers(scores: dict[int, int], margin: float = 0.10) -> int:
+    """Most PnP inliers wins, but keep offset 0 unless the winner beats it by more than ``margin``."""
+    best = max(scores, key=lambda k: (scores[k], -k))
+    if best != 0 and 0 in scores and not scores[best] > (1.0 + margin) * scores[0]:
+        return 0
+    return best
+
+
 def choose_offsets(prob: PlaceProblem, pc: PlaceCfg, max_offset: int, fixed: dict[str, int],
                    sample: int = 40, log=None) -> dict[str, int]:
     """Per target clip, pick the depth frame offset that maximises PnP inliers on a sample of pairs."""
@@ -199,7 +207,7 @@ def choose_offsets(prob: PlaceProblem, pc: PlaceCfg, max_offset: int, fixed: dic
                 meas = pnp(prob.keypoints(s), fs.depth(k), fs.K, prob.keypoints(d), fd.K, mm, pc)
                 tot += meas.inliers if meas else 0
             scores[k] = tot
-        best = max(scores, key=lambda k: (scores[k], -k))
+        best = pick_offset_by_inliers(scores, pc.offset_margin)
         out[clip] = best
         if log:
             log("offset", clip=clip, offset=best, scores=",".join(f"{k}:{v}" for k, v in scores.items()))

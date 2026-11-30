@@ -45,7 +45,8 @@ class DepthCfg:
     min_m: float = 0.15
     max_m: float = 10.0
     max_offset: int = 6                 # test depth frame i+k for k in 0..max_offset
-    units: str = "auto"                 # auto (from intrinsics.json depth_units) or metres-per-unit, e.g. "0.001"
+    units: str = "auto"                 # auto (intrinsics.json depth_units), a word ("mm") or metres per unit ("0.001")
+    offset_margin: float = 0.10         # keep offset 0 unless another offset's rel. MAD is >10 % lower
     max_obs_per_image: int = 0          # 0 = use every observation
     offset_search_every: int = 5        # offset search uses every n-th image (final scale uses all)
 
@@ -81,6 +82,7 @@ class PlaceCfg:
     pnp_min_inliers: int = 15
     same_clip_max_gap: int = 6
     cross_clip_min_inliers: int = 30
+    offset_margin: float = 0.10         # keep offset 0 unless another gets >10 % more PnP inliers
     sigma_rot_deg: float = 1.0
     sigma_trans_m: float = 0.02
     cauchy_scale: float = 1.0

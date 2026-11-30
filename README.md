@@ -37,14 +37,28 @@ pip install -e ".[test]"              # this repo (numpy, scipy, opencv, pyyaml)
 # vocab tree (32K words): https://demuc.de/colmap/  -> colmap.vocab_tree
 rclone config                         # create a Drive remote, e.g. "gdrive"
 cp config.example.yaml config.yaml    # edit paths
-pytest -q                             # 39 tests, no GPU/COLMAP needed
+pytest -q                             # 62 tests, no GPU/COLMAP needed
 ```
 
 Run every command with `-c config.yaml` or put it next to your shell's working dir and pass it once:
 `alias labsplat='labsplat -c /data/labsplat/config.yaml'`.
 
-Inputs: `walkthrough_YYYYMMDD_HHMMSS/` folders or the `.zip` files from Drive. The pipeline extracts each zip once
-into `<workspace>/recordings/` and never writes inside an input folder. `preview.mp4` is ignored.
+Inputs: `walkthrough_YYYYMMDD_HHMMSS/` folders or the `.zip` files from Drive. A Drive zip can hold many
+recordings (one day's worth). Each zip is extracted once, whole, into `<workspace>/recordings/<zip name>/`, and
+nothing is ever written inside an input folder. `preview.mp4` is ignored.
+
+* `labsplat clips Nov21.zip` takes every recording in the zip (the base walkthrough is skipped if it is in there).
+* `labsplat clips Nov21.zip::walkthrough_20261121_121958` (or just `Nov21.zip::121958`) takes one.
+* `labsplat base` needs exactly one recording, so a multi-recording zip must use `zip::name`.
+* After extraction, a bare recording name such as `walkthrough_20261121_121958` also resolves.
+
+`depth_units` in `intrinsics.json` is read from its leading word, so `"millimeters, uint16, 0 = no reading"` means
+0.001 m per unit. `depth.units` in the config overrides it with a word (`mm`) or a number (`0.001`).
+
+The colour/depth frame offset stays at 0 unless another offset is clearly better: more than 10% lower relative MAD
+(stages 1 and 3) or more than 10% more PnP inliers (stage 4). On real clips all offsets can score within about 1% of
+each other, and picking the minimum would then choose a wrong offset from noise (`depth.offset_margin`,
+`place.offset_margin`).
 
 ## What each stage does
 
@@ -174,7 +188,7 @@ labsplat/
   metrics.py      PSNR, SSIM, depth errors
   stages/         base, clips, place, train, qc, upload
 scripts/wait_for_argv.sh
-tests/            39 tests incl. fake colmap / ns-train, synthetic RGB-D scenes
+tests/            62 tests incl. fake colmap / ns-train, synthetic RGB-D scenes
 ```
 
 ## Tests

@@ -29,16 +29,17 @@ def scale_and_clean(model: Model, rec: Recording, cfg: Config, log: Callable[...
     """
     d = cfg.depth
     kw = dict(min_m=d.min_m, max_m=d.max_m, max_obs_per_image=d.max_obs_per_image, name_to_index=name_to_index)
+    okw = dict(kw, margin=d.offset_margin)
     if expect_metric:
         mpu = 1.0
     else:
-        rough = find_offset(model, rec, d.max_offset, every=d.offset_search_every, **kw)
+        rough = find_offset(model, rec, d.max_offset, every=d.offset_search_every, **okw)
         mpu = rough.scale
         log("rough_scale", scale=rough.scale, rel_mad=rough.rel_mad, offset=rough.offset)
     cl = clean_model(model, cfg.clean.window, cfg.clean.max_dev_m, metres_per_unit=mpu, min_track=cfg.clean.min_track)
     log("clean", dropped_images=len(cl.dropped_images), dropped_points=cl.dropped_points,
         max_dev_m=cl.max_dev * mpu)
-    off = find_offset(model, rec, d.max_offset, every=d.offset_search_every, **kw)
+    off = find_offset(model, rec, d.max_offset, every=d.offset_search_every, **okw)
     final = metric_scale(model, rec, off.offset, **kw)
     final.per_offset = off.per_offset
     log("scale", scale=final.scale, rel_mad=final.rel_mad, offset=final.offset, n_obs=final.n_obs)

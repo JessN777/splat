@@ -2,7 +2,7 @@
 # Unknown keys are an error. Override on the command line with --set section.key=value.
 
 workspace: /data/labsplat            # runs/, recordings/ (extracted zips), registry/, locks/
-base_recording: /data/inbox/walkthrough_20260310_141500.zip   # folder or .zip
+base_recording: /data/inbox/Nov19.zip::walkthrough_20261119_141500   # folder, .zip, or zip::recording
 base_run: latest                     # which runs/base_* downstream stages use
 base_train_run: latest               # which runs/train_base_* defines the SPLAT FRAME
 
@@ -29,8 +29,9 @@ clean:
 depth:
   min_m: 0.15
   max_m: 10.0
-  max_offset: 6                      # test depth frame i+k, k = 0..6 (lowest relative MAD wins)
-  units: auto                        # auto = intrinsics.json depth_units; or metres per unit, e.g. "0.001"
+  max_offset: 6                      # test depth frame i+k, k = 0..6
+  units: auto                        # auto = intrinsics.json depth_units ("millimeters, uint16, ..." -> 0.001); or mm / 0.001
+  offset_margin: 0.10                # keep offset 0 unless another offset's rel. MAD is >10 % lower
   max_obs_per_image: 0               # 0 = all keypoints
   offset_search_every: 5             # offset search on every 5th image; final scale uses all
 
@@ -55,6 +56,7 @@ place:                               # stage 4 (depth_place)
   pnp_min_inliers: 15
   same_clip_max_gap: 6
   cross_clip_min_inliers: 30
+  offset_margin: 0.10                # keep offset 0 unless another gets >10 % more PnP inliers
   sigma_rot_deg: 1.0
   sigma_trans_m: 0.02
   cauchy_scale: 1.0

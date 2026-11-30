@@ -30,10 +30,10 @@ def _parser() -> argparse.ArgumentParser:
         return sp
 
     b = stage("base", "stage 1+2: base walkthrough -> metric map -> nerfstudio dataset")
-    b.add_argument("recording", nargs="?", help="walkthrough folder or .zip (default: config base_recording)")
+    b.add_argument("recording", nargs="?", help="walkthrough folder, .zip with one recording, or archive.zip::<name> (default: config base_recording)")
 
     c = stage("clips", "stage 3: align clips with camera motion to the base (SfM, base frames fixed)")
-    c.add_argument("clips", nargs="+", help="clip folders or .zip files")
+    c.add_argument("clips", nargs="+", help="clip folders, .zip files (every recording inside), or archive.zip::<name>")
 
     pl = stage("place", "stage 4: depth-based placement of low-parallax clips")
     pl.add_argument("clips", nargs="+", help="clip names (as in the clips run)")

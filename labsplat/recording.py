@@ -29,30 +29,46 @@ def frame_name(idx: int, ext: str = "jpg", width: int = 6) -> str:
     return f"{idx:0{width}d}.{ext}"
 
 
-def parse_depth_units(value, override: str = "auto") -> float:
+_UNIT_PREFIXES = (  # checked in order; first match wins
+    ("millimet", 0.001), ("mm", 0.001), ("centimet", 0.01), ("cm", 0.01), ("met", 1.0), ("m", 1.0),
+)
+
+
+def _parse_unit_word(s: str):
+    """Leading unit word of a free-form string, e.g. 'millimeters, uint16, 0 = no reading' -> 0.001."""
+    word = re.split(r"[\s,;:()/]+", s.strip().lower(), maxsplit=1)[0]
+    for prefix, val in _UNIT_PREFIXES:
+        if word.startswith(prefix) and (len(prefix) > 2 or word == prefix):
+            return val
+    return None
+
+
+def parse_depth_units(value, override="auto") -> float:
     """Return metres per depth unit.
 
-    ``override`` (config) wins unless ``auto``. ``value`` from intrinsics.json may be a
-    number (metres per unit if < 1, else units per metre) or a string such as ``"mm"``.
+    ``override`` (config ``depth.units``) wins unless ``auto``; it may be a number such as
+    ``0.001`` or a word such as ``mm`` / ``millimeters``. ``value`` from intrinsics.json may be a
+    number (metres per unit if < 1, else units per metre) or a string. Strings are matched on
+    their leading unit word, so ``"millimeters, uint16, 0 = no reading"`` reads as 0.001.
     """
     if override not in ("auto", "", None):
-        return float(override)
+        return parse_depth_units(override)
     if value is None:
         return 0.001
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         v = float(value)
         if v <= 0:
             raise ValueError(f"bad depth_units {value}")
         return v if v < 1 else 1.0 / v
-    s = str(value).strip().lower()
-    table = {"mm": 0.001, "millimeter": 0.001, "millimeters": 0.001, "millimetre": 0.001, "millimetres": 0.001,
-             "m": 1.0, "meter": 1.0, "meters": 1.0, "metre": 1.0, "metres": 1.0, "cm": 0.01}
-    if s in table:
-        return table[s]
+    s = str(value).strip()
     try:
         return parse_depth_units(float(s))
     except ValueError:
-        raise ValueError(f"unrecognised depth_units {value!r}; set depth.units in the config") from None
+        pass
+    unit = _parse_unit_word(s)
+    if unit is None:
+        raise ValueError(f"unrecognised depth_units {value!r}; set depth.units in the config (e.g. mm or 0.001)")
+    return unit
 
 
 @dataclass
@@ -152,27 +168,82 @@ def sample_depth(depth: np.ndarray, xy: np.ndarray) -> np.ndarray:
     return out
 
 
-def resolve_recording(path: str | Path, recordings_dir: Path, depth_units: str = "auto") -> Recording:
-    """Accept a walkthrough folder or a .zip of one. Zips are extracted (once) into the workspace."""
-    p = Path(path).expanduser()
+ZIP_MEMBER_SEP = "::"
+
+
+def _extract_zip(p: Path, recordings_dir: Path) -> Path:
+    """Extract a Drive zip (once) into ``recordings_dir/<zip stem>/``; the zip is never modified."""
+    recordings_dir.mkdir(parents=True, exist_ok=True)
+    dest = recordings_dir / p.stem
+    done = dest / ".extracted"
+    if not done.exists():
+        with zipfile.ZipFile(p) as zf:
+            for n in zf.namelist():
+                if n.startswith("/") or ".." in Path(n).parts or ":" in Path(n).parts[0]:
+                    raise ValueError(f"unsafe path in zip: {n}")
+            zf.extractall(dest)
+        done.write_text(str(p))
+    return dest
+
+
+def recordings_in(root: Path) -> list[Path]:
+    """All walkthrough folders (dirs holding intrinsics.json) below ``root``, sorted by name."""
+    return sorted({q.parent for q in Path(root).rglob("intrinsics.json")}, key=lambda q: (q.name, str(q)))
+
+
+def _split_member(path: str | Path) -> tuple[Path, Optional[str]]:
+    s = str(path)
+    if ZIP_MEMBER_SEP in s:
+        z, m = s.split(ZIP_MEMBER_SEP, 1)
+        return Path(z).expanduser(), m.strip("/\\") or None
+    return Path(s).expanduser(), None
+
+
+def resolve_recordings(path: str | Path, recordings_dir: Path, depth_units: str = "auto") -> list[Recording]:
+    """Accept a walkthrough folder, a .zip, or ``archive.zip::<recording name>``.
+
+    A zip may hold many recordings (the Drive zips hold 10-20). Without a ``::name`` selector
+    every recording in it is returned; with one, only the recording whose folder name equals
+    (or, if unambiguous, ends with) the selector. A bare name that is not a path is looked up
+    among recordings already extracted into the workspace.
+    """
+    p, member = _split_member(path)
     if p.suffix.lower() == ".zip":
-        recordings_dir.mkdir(parents=True, exist_ok=True)
-        dest = recordings_dir / p.stem
-        done = dest / ".extracted"
-        if not done.exists():
-            with zipfile.ZipFile(p) as zf:
-                names = zf.namelist()
-                for n in names:
-                    if n.startswith("/") or ".." in Path(n).parts:
-                        raise ValueError(f"unsafe path in zip: {n}")
-                zf.extractall(dest)
-            done.write_text(str(p))
-        hits = [q.parent for q in dest.rglob("intrinsics.json")]
+        recs = recordings_in(_extract_zip(p, recordings_dir))
+        if not recs:
+            raise FileNotFoundError(f"no recording (intrinsics.json) inside {p}")
+        if member is None:
+            return [Recording(r, depth_units) for r in recs]
+        exact = [r for r in recs if r.name == member]
+        hits = exact or [r for r in recs if r.name.endswith(member)]
         if len(hits) != 1:
-            raise FileNotFoundError(f"expected exactly one intrinsics.json in {p}, found {len(hits)}")
-        return Recording(hits[0], depth_units)
-    if not p.exists():
-        cand = recordings_dir / p.name
-        if cand.exists():
-            p = cand
-    return Recording(p, depth_units)
+            names = ", ".join(r.name for r in recs)
+            raise FileNotFoundError(f"{member!r} matches {len(hits)} recordings in {p.name}; available: {names}")
+        return [Recording(hits[0], depth_units)]
+    if member is not None:
+        raise ValueError(f"'{ZIP_MEMBER_SEP}name' selectors only work on .zip files: {path}")
+    if p.exists():
+        if (p / "intrinsics.json").exists():
+            return [Recording(p, depth_units)]
+        recs = recordings_in(p)
+        if recs:
+            return [Recording(r, depth_units) for r in recs]
+        raise FileNotFoundError(f"{p} contains no walkthrough recording")
+    # bare name: search what was already extracted into the workspace
+    hits = [r for r in recordings_in(recordings_dir) if r.name == p.name] if recordings_dir.exists() else []
+    if len(hits) == 1:
+        return [Recording(hits[0], depth_units)]
+    if len(hits) > 1:
+        raise FileNotFoundError(f"{p.name} is ambiguous in {recordings_dir}: {[str(h) for h in hits]}")
+    raise FileNotFoundError(f"recording {path} not found (not a path, and not in {recordings_dir})")
+
+
+def resolve_recording(path: str | Path, recordings_dir: Path, depth_units: str = "auto") -> Recording:
+    """Exactly one recording (the base walkthrough). Multi-recording zips need ``zip::name``."""
+    recs = resolve_recordings(path, recordings_dir, depth_units)
+    if len(recs) != 1:
+        p, _ = _split_member(path)
+        names = ", ".join(r.name for r in recs)
+        raise ValueError(f"{p.name} holds {len(recs)} recordings; pick one with "
+                         f"'{p}{ZIP_MEMBER_SEP}<name>'. Available: {names}")
+    return recs[0]

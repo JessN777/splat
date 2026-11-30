@@ -91,18 +91,32 @@ def metric_scale(model: Model, rec: Recording, offset: int = 0, min_m: float = 0
     return ScaleResult(s, rm, int(len(r)), n_im, offset)
 
 
-def find_offset(model: Model, rec: Recording, max_offset: int = 6, min_m: float = 0.15, max_m: float = 10.0,
-                every: int = 1, max_obs_per_image: int = 0, name_to_index=None, min_obs: int = 100) -> ScaleResult:
-    """Try depth frame i+k for k = 0..max_offset; pick the lowest relative MAD."""
-    per = {}
-    for k in range(0, max_offset + 1):
-        res = metric_scale(model, rec, k, min_m, max_m, every, max_obs_per_image, name_to_index)
-        per[k] = (res.scale, res.rel_mad, res.n_obs)
+def pick_offset(per: dict, margin: float = 0.10, min_obs: int = 100) -> int:
+    """Offset with the lowest relative MAD, but keep 0 unless the winner is clearly better.
+
+    ``per``: offset -> (scale, rel_mad, n_obs). On real clips all offsets can score within 1-2 %
+    of each other (e.g. 0.0068-0.0069); without a margin the noise picks a wrong offset.
+    """
     valid = {k: v for k, v in per.items() if v[2] >= min_obs and np.isfinite(v[1])}
     if not valid:
         valid = {k: v for k, v in per.items() if np.isfinite(v[1])}
     if not valid:
         raise RuntimeError("no usable depth observations for the scale check")
-    best = min(valid, key=lambda k: valid[k][1])
+    best = min(valid, key=lambda k: (valid[k][1], k))
+    if 0 in valid and best != 0 and not valid[best][1] < (1.0 - margin) * valid[0][1]:
+        return 0
+    return best
+
+
+def find_offset(model: Model, rec: Recording, max_offset: int = 6, min_m: float = 0.15, max_m: float = 10.0,
+                every: int = 1, max_obs_per_image: int = 0, name_to_index=None, min_obs: int = 100,
+                margin: float = 0.10) -> ScaleResult:
+    """Try depth frame i+k for k = 0..max_offset; pick the lowest relative MAD, preferring 0
+    unless another offset is more than ``margin`` (fraction) lower."""
+    per = {}
+    for k in range(0, max_offset + 1):
+        res = metric_scale(model, rec, k, min_m, max_m, every, max_obs_per_image, name_to_index)
+        per[k] = (res.scale, res.rel_mad, res.n_obs)
+    best = pick_offset(per, margin, min_obs)
     s, rm, n = per[best]
     return ScaleResult(s, rm, n, 0, best, per)

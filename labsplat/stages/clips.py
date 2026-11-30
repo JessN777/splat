@@ -33,7 +33,7 @@ from ..config import Config, dump_config
 from ..depth_scale import find_offset
 from ..clean import clean_model
 from ..geometry import Sim3, robust_umeyama, rot_angle_between_deg
-from ..recording import Recording, frame_index, resolve_recording
+from ..recording import Recording, frame_index, resolve_recordings
 from ..runtime import Run, guard_not_inside, link_or_copy, resolve_run
 from ..splat_frame import DataparserTransform
 from .common import register_clip, write_splat_frame_dataset
@@ -180,7 +180,9 @@ def run_clips(cfg: Config, clip_paths: list[str], run_dir: Path) -> Path:
     run = Run(run_dir, "clips")
     base = BaseContext(cfg)
     guard_not_inside(run_dir, base.protected())
-    recs = [resolve_recording(p, cfg.recordings_dir, cfg.depth.units) for p in clip_paths]
+    recs = [r for p in clip_paths for r in resolve_recordings(p, cfg.recordings_dir, cfg.depth.units)]
+    base_root = base.rec.root.resolve()
+    recs = [r for r in recs if r.root.resolve() != base_root]   # a Drive zip may also hold the base walkthrough
     clips = {clip_id(r): r for r in recs}
     if len(clips) != len(recs):
         raise ValueError("duplicate clip names")
@@ -281,7 +283,8 @@ def run_clips(cfg: Config, clip_paths: list[str], run_dir: Path) -> Path:
                     cl = clean_model(cm_, cfg.clean.window, cfg.clean.max_dev_m, 1.0, cfg.clean.min_track)
                     entry["clean_dropped"] = cl.dropped_images
                     d = cfg.depth
-                    gate = find_offset(cm_, r, d.max_offset, d.min_m, d.max_m, max_obs_per_image=d.max_obs_per_image)
+                    gate = find_offset(cm_, r, d.max_offset, d.min_m, d.max_m, max_obs_per_image=d.max_obs_per_image,
+                                       margin=d.offset_margin)
                     entry["depth_check"] = gate.to_dict()
                     ok = abs(gate.scale - 1.0) <= cfg.clips.gate_tol
                     entry["gate_pass"] = bool(ok)
