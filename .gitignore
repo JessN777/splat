@@ -16,3 +16,6 @@ build/
 dist/
 labsplat_ws/
 config.yaml
+
+# Walkthrough recordings
+lab_scan/walkthrough_*/
