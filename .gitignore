@@ -1,0 +1,13 @@
+# Data: kept out of the repo
+*.ply
+*.splat
+*.zip
+*.npz
+*.npy
+*.bin
+*.jpg
+*.png
+lab_scan/groups_viewer/meta.json
+**/Log/
+__pycache__/
+.pytest_cache/

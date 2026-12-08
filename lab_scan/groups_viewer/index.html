@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>A-Lab objects</title>
+<style>
+  html, body { margin:0; height:100%; background:#0f141a; color:#e6edf3; font:14px/1.4 system-ui, sans-serif; overflow:hidden; }
+  #stage { position:fixed; inset:0; }
+  .card { position:fixed; top:12px; left:12px; z-index:5; background:rgba(15,20,26,.9); border:1px solid #2b3540;
+          border-radius:12px; padding:12px 14px; width:min(92vw,340px); }
+  h1 { font-size:15px; margin:0 0 6px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:6px 0; }
+  button, select { background:#1d2733; color:#e6edf3; border:1px solid #33414f; border-radius:8px; padding:5px 9px; font:inherit; cursor:pointer; }
+  button.on { background:#1f6feb; border-color:#1f6feb; }
+  label { color:#c9d4df; font-size:13px; }
+  #info { margin-top:8px; font-size:13px; color:#c9d4df; }
+  #info b { color:#fff; }
+  .muted { color:#8b9aaa; font-size:12px; }
+  table { border-collapse:collapse; margin-top:4px; }
+  td { padding:1px 8px 1px 0; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div class="card">
+  <h1>A-Lab objects (GARField split)</h1>
+  <div class="row">
+    <label>Scale <select id="scale"><option value="fine">fine</option><option value="medium" selected>medium</option><option value="coarse">coarse</option></select></label>
+    <label>Colour <select id="colour"><option value="group">by object</option><option value="real">real</option></select></label>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="hideun" /> hide unassigned</label>
+    <label><input type="checkbox" id="only" /> only selected</label>
+  </div>
+  <div class="row">
+    <button id="measure">Measure distance</button>
+    <button id="export" disabled>Export object</button>
+    <button id="clear">Clear</button>
+  </div>
+  <div id="info">Loading…</div>
+  <p class="muted">Click an object to select it. Drag to orbit, right-drag to pan, scroll to zoom.
+    Sizes: height along the bench's vertical, length × width turned to follow the object
+    (2–98% of its points, so stray dots don't count). Units: metres. Accuracy about ±1 cm.</p>
+</div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+const meta = await (await fetch("meta.json")).json();
+const buf = await (await fetch("data.bin")).arrayBuffer();
+const N = meta.n, O = meta.offsets;
+const pos = new Float32Array(buf, O.pos, N * 3);
+const rgb = new Uint8Array(buf, O.rgb, N * 3);
+const gid = { fine: new Int16Array(buf, O.gid_fine, N), medium: new Int16Array(buf, O.gid_medium, N),
+              coarse: new Int16Array(buf, O.gid_coarse, N) };
+const C = meta.centre_offset_m;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+document.getElementById("stage").appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0f141a);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.01, 100);
+camera.up.set(0, 0, 1); camera.position.set(-2.2, -2.2, 1.8);
+const controls = new OrbitControls(camera, renderer.domElement); controls.target.set(0, 0, 0); controls.update();
+
+const geom = new THREE.BufferGeometry();
+geom.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+const col = new Float32Array(N * 3), show = new Float32Array(N).fill(1);
+geom.setAttribute("color", new THREE.BufferAttribute(col, 3));
+geom.setAttribute("show", new THREE.BufferAttribute(show, 1));
+const mat = new THREE.ShaderMaterial({
+  uniforms: { size: { value: 3.0 * devicePixelRatio } },
+  vertexShader: `attribute float show; varying vec3 vC; varying float vS; uniform float size;
+    void main(){ vC = color; vS = show; vec4 mv = modelViewMatrix * vec4(position,1.0);
+      gl_PointSize = show > 0.5 ? max(1.5, size * 1.6 / -mv.z) : 1.0;
+      gl_Position = show > 0.5 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0); }`,
+  fragmentShader: `varying vec3 vC; varying float vS; void main(){ if (vS < 0.5) discard; gl_FragColor = vec4(vC, 1.0); }`,
+  vertexColors: true,
+});
+const cloud = new THREE.Points(geom, mat); scene.add(cloud);
+
+const ui = (id) => document.getElementById(id);
+let scale = "medium", colourMode = "group", sel = null, measuring = false, mpts = [];
+const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffff00 }));
+const dots = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xffff00, size: 10, sizeAttenuation: false }));
+scene.add(line, dots);
+
+function refresh() {
+  const g = gid[scale], groups = meta.scales[scale].groups;
+  const hideUn = ui("hideun").checked, only = ui("only").checked && sel !== null;
+  for (let i = 0; i < N; i++) {
+    const k = g[i];
+    let r, gg, b;
+    if (colourMode === "real") { r = rgb[3*i] / 255; gg = rgb[3*i+1] / 255; b = rgb[3*i+2] / 255; }
+    else if (k < 0) { r = gg = b = 0.35; }
+    else { const c = groups[k].col; r = c[0]; gg = c[1]; b = c[2]; }
+    if (sel !== null && k !== sel) { r *= 0.35; gg *= 0.35; b *= 0.35; }
+    if (sel !== null && k === sel && colourMode === "group") { r = 1; gg = 0.85; b = 0.1; }
+    col[3*i] = r; col[3*i+1] = gg; col[3*i+2] = b;
+    show[i] = (hideUn && k < 0) || (only && k !== sel) ? 0 : 1;
+  }
+  geom.attributes.color.needsUpdate = true; geom.attributes.show.needsUpdate = true;
+  info();
+}
+
+function info() {
+  const s = meta.scales[scale];
+  let h = `<b>${Object.keys(s.groups).length}</b> objects at <b>${scale}</b> scale, ${N.toLocaleString()} points.`;
+  if (sel !== null) {
+    const g = s.groups[sel];
+    h = `<b>Object ${sel}</b> (${scale})<table>
+      <tr><td>points</td><td>${g.n.toLocaleString()}</td></tr>
+      <tr><td>height</td><td><b>${g.h.toFixed(3)} m</b></td></tr>
+      <tr><td>length × width</td><td><b>${g.l.toFixed(3)} × ${g.w.toFixed(3)} m</b></td></tr>
+      <tr><td>centre</td><td>(${g.c.map(v => v.toFixed(3)).join(", ")}) m</td></tr></table>`;
+  }
+  if (mpts.length === 1) h += `<br>Measuring: click the second point.`;
+  if (mpts.length === 2) h += `<br>Distance: <b>${mpts[0].distanceTo(mpts[1]).toFixed(3)} m</b>`;
+  else if (measuring && mpts.length === 0) h += `<br>Measuring: click the first point.`;
+  ui("info").innerHTML = h;
+  ui("export").disabled = sel === null;
+}
+
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
+let down = null;
+renderer.domElement.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener("pointerup", (e) => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || e.button !== 0) return;
+  mouse.set(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+  ray.params.Points.threshold = 0.004 * camera.position.distanceTo(controls.target);
+  const hit = ray.intersectObject(cloud).find(h => show[h.index] > 0.5);
+  if (!hit) return;
+  if (measuring) {
+    const p = new THREE.Vector3().fromArray(pos, hit.index * 3);
+    mpts = mpts.length >= 2 ? [p] : [...mpts, p];
+    dots.geometry.setFromPoints(mpts); line.geometry.setFromPoints(mpts.length === 2 ? mpts : []);
+    info(); return;
+  }
+  const k = gid[scale][hit.index];
+  sel = k >= 0 ? k : null;
+  if (sel !== null) controls.target.fromArray(meta.scales[scale].groups[sel].c.map((v, j) => v - C[j]));
+  refresh();
+});
+
+ui("scale").onchange = (e) => { scale = e.target.value; sel = null; refresh(); };
+ui("colour").onchange = (e) => { colourMode = e.target.value; refresh(); };
+ui("hideun").onchange = refresh; ui("only").onchange = refresh;
+ui("measure").onclick = () => { measuring = !measuring; mpts = []; ui("measure").classList.toggle("on", measuring);
+  dots.geometry.setFromPoints([]); line.geometry.setFromPoints([]); info(); };
+ui("clear").onclick = () => { sel = null; mpts = []; measuring = false; ui("measure").classList.remove("on");
+  ui("only").checked = false; dots.geometry.setFromPoints([]); line.geometry.setFromPoints([]); refresh(); };
+ui("export").onclick = () => {
+  const g = gid[scale], ix = []; for (let i = 0; i < N; i++) if (g[i] === sel) ix.push(i);
+  const head = `ply\nformat binary_little_endian 1.0\ncomment A-Lab object ${sel} (${scale}), metres, z up (v4 splat axes x 2.3117)\n` +
+    `element vertex ${ix.length}\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n`;
+  const hb = new TextEncoder().encode(head), out = new ArrayBuffer(hb.length + ix.length * 15), dv = new DataView(out);
+  new Uint8Array(out).set(hb); let o = hb.length;
+  for (const i of ix) { for (let j = 0; j < 3; j++) { dv.setFloat32(o, pos[3*i+j] + C[j], true); o += 4; }
+    for (let j = 0; j < 3; j++) dv.setUint8(o++, rgb[3*i+j]); }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([out]));
+  a.download = `object_${scale}_${sel}.ply`; a.click();
+};
+addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+refresh();
+</script>
+</body>
+</html>
