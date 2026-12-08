@@ -10,4 +10,9 @@
 lab_scan/groups_viewer/meta.json
 **/Log/
 __pycache__/
+*.egg-info/
 .pytest_cache/
+build/
+dist/
+labsplat_ws/
+config.yaml
