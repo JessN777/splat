@@ -220,11 +220,31 @@ python record_walkthrough.py --serial CP2G8530008H --seconds 30 --out D:\scans
 ```
 
 A window shows every connected camera (0, 1, 2 left to right): press the number of the one you carry,
-SPACE starts a 3 s countdown, Q stops early. Options: `--serial`, `--seconds` (default 30),
-`--max-fps` (default 15), `--out` (default `lab_scan/` next to the script).
+SPACE starts a 3 s countdown, Q stops early.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--serial` | none (pick on screen) | Orbbec serial number of the camera to record with |
+| `--index` | none (pick on screen) | SDK index 0, 1 or 2; ignored when `--serial` is set |
+| `--seconds` | 30 | Recording length |
+| `--max-fps` | 15 | Cap on saved frames per second |
+| `--out` | `lab_scan/` next to the script | Folder that gets `walkthrough_<time>/` |
+
+Before opening a camera the recorder checks that no other program (ROS publishers, Orbbec Viewer) holds
+the cameras, and stops with the offending command line if one does.
 
 Each recording is saved as `walkthrough_<time>/` with `color/000000.jpg …`, `depth/000000.png …`
 (16-bit millimetres, aligned to colour), `intrinsics.json` and `preview.mp4`.
+
+### From recording to splat
+
+1. On the lab PC (Windows), close ROS / Orbbec Viewer and double-click `record_walkthrough.cmd`
+   (or run it with `--seconds 480` for a full base scan). Walk slowly.
+2. Zip the recording without `preview.mp4`: edit `SRC` in `pack_walkthrough2.cmd` to the new
+   `lab_scan\walkthrough_<time>` folder and double-click it. It writes the zip to the Desktop and opens
+   Google Drive to upload it.
+3. On the GPU machine, give the zip to `labsplat`: `labsplat base <zip>` for a new base scan, or
+   `labsplat clips <zip>` to add it into the existing splat frame (see the stages above).
 
 | File | What it is |
 |---|---|
@@ -273,6 +293,85 @@ Data is kept out of the repo (see `.gitignore`): the split PLYs and `garfield_sp
 
 ### Requirements
 
-- Training: a CUDA GPU with nerfstudio, the GARField plugin and the SAM ViT-H checkpoint.
+- Training: a CUDA GPU with at least ~10 GB free (peak was ~8.5 GB on an 11 GB RTX 2080 Ti), about
+  18 GB of disk for the environment and ~25 GB for the SAM mask cache.
 - `extract_groups.py`: Python 3 with `numpy` and `plyfile`.
 - `view_groups.py`: Python 3 only, and a browser.
+
+### Training GARField, step by step
+
+This is how the Nov 19 split was made. The scripts expect a working folder `~/lab_garfield` and the base
+splat's delivery folder `~/lab_splat_v4/deliver/` (`splat.ply` + `dataparser_transforms.json`). Those paths are
+hard-coded in `run_train.sh`, `cluster_export.py` (`V4`) and `render_ply.py`, so edit them for another scan.
+
+**1. Environment.** Use a separate conda env so the main `labsplat` env is not touched:
+
+```bash
+mkdir -p ~/lab_garfield/{models,logs} && cd ~/lab_garfield
+conda create -p ./env python=3.10 -y && conda activate ./env
+conda install -y -c nvidia/label/cuda-11.8.0 cuda-nvcc cuda-cccl cuda-cudart-dev cuda-libraries-dev
+export CUDA_HOME=$CONDA_PREFIX
+pip install torch==2.1.2 torchvision==0.16.2 --index-url https://download.pytorch.org/whl/cu118
+pip install nerfstudio==1.1.5 "setuptools<70"            # setuptools>=70 breaks the tiny-cuda-nn build
+pip install gsplat==1.4.0 --index-url https://docs.gsplat.studio/whl/pt21cu118
+TCNN_CUDA_ARCHITECTURES=75 pip install --no-build-isolation \
+    "git+https://github.com/NVlabs/tiny-cuda-nn/#subdirectory=bindings/torch"   # 75 = RTX 2080 Ti; use your GPU's
+pip install --no-build-isolation git+https://github.com/facebookresearch/segment-anything.git
+pip install --extra-index-url=https://pypi.nvidia.com "cuml-cu11==24.4.*"     # GARField imports cuML at start-up
+git clone https://github.com/chungmin99/garfield && (cd garfield && git checkout 6ac813b && pip install -e .)
+pip install transformers==4.46.3 numpy==1.26.4 plyfile    # pin last: newer versions break with torch 2.1
+wget -P models https://dl.fbaipublicfiles.com/segment_anything/sam_vit_h_4b8939.pth
+ns-train garfield --help && ns-train garfield-gauss --help   # both must load
+```
+
+**2. Dataset copy (`~/lab_garfield/lab_ns`).** Reuse the base scan's nerfstudio dataset with the same poses.
+Do not re-run COLMAP. Keep **all** frames in `transforms.json` and pick the training frames with
+`train_filenames`. nerfstudio computes orientation, centring and scale from every frame in the file, so
+deleting frames would change the coordinate frame and the groups would no longer line up with `splat.ply`.
+
+```bash
+mkdir -p ~/lab_garfield/lab_ns && cd ~/lab_garfield/lab_ns
+ln -s ~/lab_splat_v4/lab_ns/images images && cp ~/lab_splat_v4/lab_ns/sparse_pc.ply .
+python - <<'PY'
+import json, os
+t = json.load(open(os.path.expanduser("~/lab_splat_v4/lab_ns/transforms.json")))
+names = sorted(f["file_path"] for f in t["frames"])
+train = names[::3]                                   # every 3rd frame: SAM takes ~3 s per frame
+rest = [n for n in names if n not in set(train)]
+val = rest[:: max(1, len(rest) // 20)][:20]
+t.update(train_filenames=train, val_filenames=val, test_filenames=val)
+json.dump(t, open("transforms.json", "w"), indent=2)
+open("frame_list_train.txt", "w").write("\n".join(train) + "\n")
+PY
+```
+
+Training reads half-size images (`--downscale-factor 2`) from `images_2/`. Create that folder inside the copy
+(half size, JPEG quality 95) so nothing is written into the base dataset.
+
+**3. Train.** `run_train.sh` runs both stages in order. It skips finished stages (`.garfield_done`,
+`.gauss_done`), logs to `logs/` and adds one line per event to `STATUS`:
+
+```bash
+cp ~/splat_review/repo/lab_scan/garfield/garfield_split_nov19/scripts/run_train.sh ~/lab_garfield/
+cd ~/lab_garfield && GPU=0 setsid nohup bash run_train.sh > /dev/null 2>&1 &
+tail -f STATUS
+```
+
+* Stage A, `ns-train garfield`: SAM ViT-H masks plus the grouping field, 30k steps. At step 2000 it
+  pauses to run SAM on every training frame. Nov 19 run: 2 h 23 min, of which SAM took 1 h 40 min.
+* Stage B, `ns-train garfield-gauss`: a splat trained with the stage A field, at full resolution. Nov 19 run: 16 min.
+* Frame check: the script compares both runs' `dataparser_transforms.json` with the base one and writes
+  `MATCH` or `DIFFERENT` to `STATUS`. Continue only if both say `MATCH`.
+
+**4. Cluster and export.** Pick scales with a sweep, rendered with `render_ply.py ... 1` for group colours.
+Then write the split PLYs:
+
+```bash
+python cluster_export.py outputs/unnamed/garfield-gauss/<stamp>/config.yml split fine=0.05 medium=0.3 coarse=0.6
+```
+
+This takes about 1 min per scale. It writes `split_<scale>.ply` (the garfield-gauss splat) and
+`split_<scale>_v4.ply` (the base `splat.ply` plus `group_id`; use these). Metres = scale ÷ the dataparser scale (0.4326 for v4).
+
+**5. Use the groups.** Use `lab_scan/garfield/tools/extract_groups.py split_medium_v4.ply out_medium` for one file per
+object (see `lab_scan/garfield/tools/README.md`), or `view_groups.py` to browse them.
