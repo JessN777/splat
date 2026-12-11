@@ -159,9 +159,9 @@ def run(args) -> dict:
     if out.exists() and any(out.iterdir()) and not args.force:
         sys.exit(f"{out} already exists and isn't empty; pass --force to write into it.")
     out.mkdir(parents=True, exist_ok=True)
-    tf = json.loads(Path(args.transforms).read_text()) if args.frame == "metric" else None
-    if args.frame == "metric" and tf is None:
+    if args.frame == "metric" and not args.transforms:
         sys.exit("--frame metric needs --transforms v4_dataparser_transforms.json")
+    tf = json.loads(Path(args.transforms).read_text()) if args.frame == "metric" else None
     frame = Frame(tf)
     gid = v["group_id"].astype(np.int64)
     keep = np.ones(len(v), bool)

@@ -28,7 +28,9 @@ DP = json.load(open(os.path.expanduser("~/lab_splat_v4/deliver/dataparser_transf
 def frame_view(n, back):
     """vm (OpenCV world->cam, splat frame) of recorded frame n: pose = T @ inv(applied_transform) @ M, translation * scale."""
     A = np.eye(4); A[:3] = np.array(TF["applied_transform"]); T = np.array(DP["transform"])
-    M = np.linalg.inv(A) @ np.array([f["transform_matrix"] for f in TF["frames"] if f["file_path"] == f"images/frame_{n}.jpg"][0])
+    hits = [f["transform_matrix"] for f in TF["frames"] if int(os.path.basename(f["file_path"]).split(".")[0].split("_")[-1]) == int(n)]
+    if not hits: sys.exit(f"frame {n} not found in transforms.json")
+    M = np.linalg.inv(A) @ np.array(hits[0])
     c2w = np.eye(4); c2w[:3, :3] = T[:, :3] @ M[:3, :3]; c2w[:3, 3] = DP["scale"] * (T[:, :3] @ M[:3, 3] + T[:, 3])
     c2w[:3, 1:3] *= -1; c2w[:3, 3] -= back * c2w[:3, 2]
     return np.linalg.inv(c2w)
@@ -37,7 +39,9 @@ for name, c in json.load(open(vj)).items():
     vm = frame_view(c["frame"], c.get("back", 0.0))
   else:
     eye, tgt = np.array(c["eye"], float), np.array(c["target"], float); up = np.array(c.get("up", [0, 0, 1]), float)
-    f = tgt - eye; f /= np.linalg.norm(f); r = np.cross(f, up); r /= np.linalg.norm(r); u = np.cross(r, f)
+    f = tgt - eye; f /= np.linalg.norm(f); r = np.cross(f, up)
+    if np.linalg.norm(r) < 1e-6: r = np.cross(f, [0, 1, 0])   # looking straight along `up`: pick another up
+    r /= np.linalg.norm(r); u = np.cross(r, f)
     R = np.stack([r, -u, f])                      # world->cam rows (OpenCV: x right, y down, z fwd)
     vm = np.eye(4); vm[:3, :3] = R; vm[:3, 3] = -R @ eye
   if True:
