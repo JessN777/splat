@@ -300,9 +300,14 @@ Data is kept out of the repo (see `.gitignore`): the split PLYs and `garfield_sp
 
 ### Training GARField, step by step
 
-This is how the Nov 19 split was made. The scripts expect a working folder `~/lab_garfield` and the base
-splat's delivery folder `~/lab_splat_v4/deliver/` (`splat.ply` + `dataparser_transforms.json`). Those paths are
-hard-coded in `run_train.sh`, `cluster_export.py` (`V4`) and `render_ply.py`, so edit them for another scan.
+The Nov 19 split used `~/lab_garfield` as the working folder and `~/lab_splat_v4` as the base scan folder.
+For another scan or account, edit the hard-coded paths in `run_train.sh`, `cluster_export.py` (`V4`),
+and `render_ply.py` to point to your folders.
+
+The Git repository contains the GARField scripts only. A fresh account will have none of the run's local
+dependencies: `~/lab_garfield/env`, `~/lab_garfield/lab_ns`, `~/lab_garfield/models/sam_vit_h_4b8939.pth`,
+or `~/lab_splat_v4`. Bring the base scan's nerfstudio dataset and delivery files (`splat.ply` and
+`dataparser_transforms.json`) to the GPU machine before preparing the dataset in step 2.
 
 **1. Environment.** Use a separate conda env so the main `labsplat` env is not touched:
 
@@ -348,20 +353,39 @@ PY
 Training reads half-size images (`--downscale-factor 2`) from `images_2/`. Create that folder inside the copy
 (half size, JPEG quality 95) so nothing is written into the base dataset.
 
-**3. Train.** `run_train.sh` runs both stages in order. It skips finished stages (`.garfield_done`,
-`.gauss_done`), logs to `logs/` and adds one line per event to `STATUS`:
+**3. Train.** In Bash on the Linux GPU machine, clone this repository and run the copy command from
+the clone. The relative `lab_scan/` path is inside the clone, so the command fails from your home
+directory. This Bash command sequence also fails in PowerShell on the lab PC.
 
 ```bash
-cp ~/splat_review/repo/lab_scan/garfield/garfield_split_nov19/scripts/run_train.sh ~/lab_garfield/
-cd ~/lab_garfield && GPU=0 setsid nohup bash run_train.sh > /dev/null 2>&1 &
-tail -f STATUS
+git clone https://github.com/JessN777/splat.git
+cd splat
+mkdir -p ~/lab_garfield
+cp lab_scan/garfield/garfield_split_nov19/scripts/run_train.sh ~/lab_garfield/
+```
+
+`run_train.sh` can start only after steps 1 and 2 are complete and `ls` can see all five required paths.
+From the working folder, check them before launching:
+
+```bash
+cd ~/lab_garfield
+ls -ld env lab_ns models/sam_vit_h_4b8939.pth logs ~/lab_splat_v4/deliver/dataparser_transforms.json
+```
+
+Once the check succeeds, launch from the same Bash session. The script runs both stages in order, skips
+finished stages (`.garfield_done`, `.gauss_done`), logs to `logs/` and adds one line per event to `STATUS`.
+
+```bash
+GPU=0 setsid nohup bash run_train.sh > /dev/null 2>&1 &
+tail -F STATUS
 ```
 
 * Stage A, `ns-train garfield`: SAM ViT-H masks plus the grouping field, 30k steps. At step 2000 it
   pauses to run SAM on every training frame. Nov 19 run: 2 h 23 min, of which SAM took 1 h 40 min.
 * Stage B, `ns-train garfield-gauss`: a splat trained with the stage A field, at full resolution. Nov 19 run: 16 min.
 * Frame check: the script compares both runs' `dataparser_transforms.json` with the base one and writes
-  `MATCH` or `DIFFERENT` to `STATUS`. Continue only if both say `MATCH`.
+  `MATCH` or `DIFFERENT` to `STATUS`. On `DIFFERENT`, `run_train.sh` logs the failure and exits with an
+  error. Clustering is a separate step and must be skipped after a frame-check failure.
 
 **4. Cluster and export.** Pick scales with a sweep, rendered with `render_ply.py ... 1` for group colours.
 Then write the split PLYs:
